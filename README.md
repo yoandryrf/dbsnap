@@ -9,6 +9,11 @@ dbsnap save before-checkout
 dbsnap restore before-checkout
 ```
 
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/images/database-dark.png">
+  <img src="docs/images/database-light.png" alt="dbsnap page: the snapshots of a database on the left and what changed since one of them, table by table">
+</picture>
+
 ## Install
 
 From a clone:
@@ -47,6 +52,8 @@ databases. Pin the ones you use to keep them on top. Choosing one opens a view o
 Databases with `test`, `e2e` or `template` as a word in their name are hidden, unless they are pinned or
 have snapshots; a checkbox shows them.
 
+![List of the databases on this computer, with their size and latest snapshot](docs/images/databases.png)
+
 If a server needs a password, the page asks for it and keeps it in the system keychain. Ports that may
 lead to another computer, such as an SSH tunnel, are blocked: only Postgres itself and container tools
 are accepted. This check needs `lsof`, and a program run by another user is not visible to it.
@@ -55,6 +62,8 @@ Besides saving, restoring and deleting, it
 compares each snapshot with the current database table by table, so you know what a restore would
 undo, and it can save the current state before restoring. Tables over 200 MB are compared by row count
 only.
+
+![Confirmation before restoring: it offers to save the current state first](docs/images/restore.png)
 
 The page is in English and Spanish, with light and dark themes. It follows the browser until you choose.
 
