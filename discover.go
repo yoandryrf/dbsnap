@@ -76,6 +76,17 @@ func (e blockedError) Error() string {
 	return fmt.Sprintf("%s is listening on this port and may lead to another machine, so dbsnap will not touch it", e.program)
 }
 
+// checkPrograms rejects a port if any program listening on it may lead to
+// another machine.
+func checkPrograms(programs []string) error {
+	for _, p := range programs {
+		if !localPrograms.MatchString(p) {
+			return blockedError{p}
+		}
+	}
+	return nil
+}
+
 // Servers finds every Postgres server on this machine and lists its databases.
 func (f *Finder) Servers(ctx context.Context) []Server {
 	programs := listeners(ctx)
@@ -164,10 +175,8 @@ func (f *Finder) Open(ctx context.Context, id, db string) (*Store, error) {
 // dial connects to a server's "postgres" database with the saved login or, if
 // there is none, as the current user and then as "postgres".
 func (f *Finder) dial(ctx context.Context, host string, port int, programs []string) (conn *pgx.Conn, saved bool, err error) {
-	for _, p := range programs {
-		if !localPrograms.MatchString(p) {
-			return nil, false, blockedError{p}
-		}
+	if err := checkPrograms(programs); err != nil {
+		return nil, false, err
 	}
 	if l := f.login(port); l != nil {
 		conn, err = connect(ctx, host, port, l.User, l.Password)
@@ -207,10 +216,8 @@ func (f *Finder) Login(ctx context.Context, id string, l login) (saved bool, err
 	if err != nil {
 		return false, fmt.Errorf("invalid server %q", id)
 	}
-	for _, p := range listeners(ctx)[port] {
-		if !localPrograms.MatchString(p) {
-			return false, blockedError{p}
-		}
+	if err := checkPrograms(listeners(ctx)[port]); err != nil {
+		return false, err
 	}
 	host := hostFor(port)
 	if host == "" {
@@ -384,19 +391,23 @@ func listeners(ctx context.Context) map[int][]string {
 	return programs
 }
 
-// programName returns the executable name of a process. The ssh that Colima and
-// Lima use to publish container ports is reported as "lima", since it stays on
-// this machine.
+// programName returns the executable name of a process.
 func programName(ctx context.Context, pid string) string {
-	out, _ := exec.CommandContext(ctx, "ps", "-o", "comm=", "-p", pid).Output()
-	name := filepath.Base(strings.TrimSpace(string(out)))
-	// Postgres and sshd rewrite their title, as in "postgres: checkpointer".
-	name, _, _ = strings.Cut(name, ":")
-	if name == "ssh" {
-		args, _ := exec.CommandContext(ctx, "ps", "-o", "command=", "-p", pid).Output()
-		if strings.Contains(string(args), "/.colima/") || strings.Contains(string(args), "/.lima/") {
-			return "lima"
-		}
+	title, _ := exec.CommandContext(ctx, "ps", "-o", "comm=", "-p", pid).Output()
+	command, _ := exec.CommandContext(ctx, "ps", "-o", "command=", "-p", pid).Output()
+	return nameFromTitle(string(title), string(command))
+}
+
+// nameFromTitle extracts a program's name from what ps says about it. The ssh
+// that Colima and Lima use to publish container ports is reported as "lima",
+// since it stays on this machine.
+func nameFromTitle(title, command string) string {
+	// Postgres and ssh rewrite their title, as in "postgres: checkpointer" or
+	// "ssh: /path/to/socket [mux]".
+	title, _, _ = strings.Cut(strings.TrimSpace(title), ": ")
+	name := filepath.Base(title)
+	if name == "ssh" && (strings.Contains(command, "/.colima/") || strings.Contains(command, "/.lima/")) {
+		return "lima"
 	}
 	return name
 }

@@ -50,8 +50,18 @@ type Store struct {
 }
 
 // openStore connects to the server through its "postgres" database, because the
-// project database must have no connections while it is copied or renamed.
+// project database must have no connections while it is copied or renamed. It
+// refuses ports that may lead to another machine, such as an SSH tunnel.
 func openStore(ctx context.Context, cfg *pgx.ConnConfig) (*Store, error) {
+	programs := listeners(ctx)
+	for _, h := range append([]*pgconn.FallbackConfig{{Host: cfg.Host, Port: cfg.Port}}, cfg.Fallbacks...) {
+		if strings.HasPrefix(h.Host, "/") {
+			continue // A Unix socket does not use the port.
+		}
+		if err := checkPrograms(programs[int(h.Port)]); err != nil {
+			return nil, err
+		}
+	}
 	admin := cfg.Copy()
 	admin.Database = "postgres"
 	conn, err := pgx.ConnectConfig(ctx, admin)

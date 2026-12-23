@@ -75,8 +75,8 @@ open the page, and it stops with Ctrl+C.
 - **Open connections are closed** by `save` and `restore`, because Postgres requires it. Your app has
   to reconnect.
 - **Only local databases:** any host other than `localhost`, a loopback address or a Unix socket is
-  rejected. With `.dbsnap.yaml`, an SSH tunnel to a remote server also looks
-  local, so do not point it at one.
+  rejected. So are SSH tunnels and other programs that may lead to another computer. That check needs `lsof`
+  and does not see programs run by another user.
 - **Made for your own computer:** the page has no password, so other users of the same machine could open
   it. Use dbsnap with databases you trust.
 - **Disk space:** each snapshot is a full copy, stored as a database called `my_app__snap__<name>`.

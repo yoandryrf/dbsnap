@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"slices"
 	"strconv"
@@ -97,5 +98,46 @@ func TestLoginIsSavedAndForgotten(t *testing.T) {
 	}
 	if l := (&Finder{}).login(port); l != nil {
 		t.Fatal("login is still in the keychain")
+	}
+}
+
+func TestNameFromTitle(t *testing.T) {
+	for _, c := range []struct{ title, command, want string }{
+		{"/opt/homebrew/bin/postgres", "/opt/homebrew/bin/postgres -D /data", "postgres"},
+		{"postgres: checkpointer", "postgres: checkpointer", "postgres"},
+		{"ssh", "ssh -N -L 5434:127.0.0.1:5432 example.com", "ssh"},
+		{"ssh: /Users/me/.ssh/example.com [mux]", "ssh: /Users/me/.ssh/example.com [mux]", "ssh"},
+		{"ssh: /Users/me/.colima/_lima/colima/ssh.sock [mux]", "ssh: /Users/me/.colima/_lima/colima/ssh.sock [mux]", "lima"},
+		{"/usr/bin/ssh", "/usr/bin/ssh -F /Users/me/.lima/default/ssh.config lima-default", "lima"},
+	} {
+		if got := nameFromTitle(c.title+"\n", c.command+"\n"); got != c.want {
+			t.Errorf("%q: got %q, want %q", c.title, got, c.want)
+		}
+	}
+}
+
+func TestCommandsRefuseTunnels(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	if len(listeners(context.Background())) == 0 {
+		t.Skip("lsof is not available")
+	}
+	// Like a tunnel, the test binary is not on the list of local programs.
+	port := ln.Addr().(*net.TCPAddr).Port
+	for _, url := range []string{
+		fmt.Sprintf("postgres://127.0.0.1:%d/app", port),
+		fmt.Sprintf("postgres://127.0.0.1:1,127.0.0.1:%d/app", port),
+	} {
+		cfg, err := parseURL(url)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var blocked blockedError
+		if _, err := openStore(context.Background(), cfg); !errors.As(err, &blocked) {
+			t.Errorf("%s: got %v", url, err)
+		}
 	}
 }
