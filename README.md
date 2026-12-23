@@ -68,12 +68,13 @@ open the page, and it stops with Ctrl+C.
 - **Only local databases:** any host other than `localhost`, a loopback address or a Unix socket is
   rejected. With `.dbsnap.yaml`, an SSH tunnel to a remote server also looks
   local, so do not point it at one.
+- **Made for your own computer:** the page has no password, so other users of the same machine could open
+  it. Use dbsnap with databases you trust.
 - **Disk space:** each snapshot is a full copy, stored as a database called `my_app__snap__<name>`.
   `restore` briefly needs room for one more copy.
 - **A failed restore leaves your database as it was:** the copy is made first and swapped in at the end.
 - **Permissions and settings of the database itself** (`GRANT ... ON DATABASE`, `ALTER DATABASE ... SET`,
-  connection limit, comment): `restore` keeps the current ones. They are not part of the snapshot, so they
-  are lost if you drop the database and then restore it.
+  connection limit): `restore` keeps the current ones, or those of the snapshot if you dropped the database.
 - **Not included:** roles.
 - **Permissions:** the user needs `CREATEDB` and must own the database, or be a superuser.
 
@@ -95,3 +96,7 @@ DBSNAP_TEST_URL=postgres://localhost:5499/postgres go test ./...
 ```
 
 Without that variable, only the tests that need no server run.
+
+## License
+
+[MIT](LICENSE). The fonts have [their own](static/fonts-license.txt).

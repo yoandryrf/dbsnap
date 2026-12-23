@@ -278,3 +278,53 @@ func TestDatabaseSettingsAreKept(t *testing.T) {
 		t.Fatalf("value = %q", v)
 	}
 }
+
+// role creates an unprivileged role that is dropped when the test ends.
+func (p *project) role(name string) {
+	p.t.Helper()
+	p.exec(p.admin, "DROP ROLE IF EXISTS "+name)
+	p.exec(p.admin, "CREATE ROLE "+name)
+	p.t.Cleanup(func() { p.dropAll(); p.exec(p.admin, "DROP ROLE "+name) })
+}
+
+// ask runs a query that returns one boolean.
+func (p *project) ask(sql string) bool {
+	p.t.Helper()
+	var yes bool
+	if err := p.admin.QueryRow(context.Background(), sql).Scan(&yes); err != nil {
+		p.t.Fatal(err)
+	}
+	return yes
+}
+
+func TestSettingsCannotRunSQL(t *testing.T) {
+	p := newProject(t)
+	p.role("dbsnap_owner")
+	c := p.connect()
+	p.exec(c, "SELECT set_config('search_path', 'Public;alter/**/role/**/dbsnap_owner/**/superuser, \"a\"\"b\"', false)")
+	p.exec(c, "ALTER DATABASE "+quote(testDB)+" SET search_path FROM CURRENT")
+	c.Close(context.Background())
+	p.mustRun("", "save", "a")
+	p.mustRun("", "restore", "a", "-y")
+	if p.ask("SELECT rolsuper FROM pg_roles WHERE rolname = 'dbsnap_owner'") {
+		t.Fatal("a database setting ran as SQL")
+	}
+}
+
+func TestSnapshotsKeepPermissions(t *testing.T) {
+	p := newProject(t)
+	p.role("dbsnap_other")
+	p.exec(p.admin, "REVOKE ALL ON DATABASE "+quote(testDB)+" FROM PUBLIC")
+	p.mustRun("", "save", "a")
+	if p.ask("SELECT has_database_privilege('dbsnap_other', '" + testDB + snapSep + "a', 'CONNECT')") {
+		t.Fatal("the snapshot is open to everyone")
+	}
+	p.exec(p.admin, "DROP DATABASE "+quote(testDB))
+	p.mustRun("", "restore", "a", "-y")
+	if p.ask("SELECT has_database_privilege('dbsnap_other', '" + testDB + "', 'CONNECT')") {
+		t.Fatal("the restored database is open to everyone")
+	}
+	if p.ask("SELECT shobj_description(oid, 'pg_database') IS NOT NULL FROM pg_database WHERE datname = '" + testDB + "'") {
+		t.Fatal("the restored database has the snapshot's date as its comment")
+	}
+}

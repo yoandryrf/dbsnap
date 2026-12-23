@@ -101,15 +101,12 @@ func (s *Store) Restore(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	owner := snap
+	settings := snap
 	if current {
-		owner = s.db
+		settings = s.db
 	}
-	if err := s.copyDB(ctx, snap, fresh, owner); err != nil {
+	if err := s.copyDB(ctx, snap, fresh, settings); err != nil {
 		return err
-	}
-	if err := s.copySettings(ctx, s.db, fresh); err != nil {
-		return errors.Join(fmt.Errorf("keeping the permissions and settings of %s: %w", s.db, err), s.drop(ctx, fresh))
 	}
 	err = s.withoutConnections(ctx, s.db, func() error {
 		return pgx.BeginFunc(ctx, s.conn, func(tx pgx.Tx) error {
@@ -215,25 +212,35 @@ func (s *Store) exists(ctx context.Context, db string) (bool, error) {
 	return found, err
 }
 
-// copyDB creates dst as a copy of src, owned by the owner of ownerOf.
-func (s *Store) copyDB(ctx context.Context, src, dst, ownerOf string) error {
+// copyDB creates dst as a copy of src, with the owner, permissions and settings
+// of the database like.
+func (s *Store) copyDB(ctx context.Context, src, dst, like string) error {
 	var owner string
-	err := s.conn.QueryRow(ctx, "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = $1", ownerOf).Scan(&owner)
+	err := s.conn.QueryRow(ctx, "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = $1", like).Scan(&owner)
 	if errors.Is(err, pgx.ErrNoRows) {
-		return fmt.Errorf("database %q does not exist", ownerOf)
+		return fmt.Errorf("database %q does not exist", like)
 	}
 	if err != nil {
 		return err
 	}
-	return s.withoutConnections(ctx, src, func() error {
+	err = s.withoutConnections(ctx, src, func() error {
 		_, err := s.conn.Exec(ctx, fmt.Sprintf("CREATE DATABASE %s TEMPLATE %s OWNER %s", quote(dst), quote(src), quote(owner)))
 		return err
 	})
+	if err != nil {
+		return err
+	}
+	if err := s.copySettings(ctx, like, dst); err != nil {
+		return errors.Join(fmt.Errorf("copying the permissions and settings of %s: %w", like, err), s.drop(ctx, dst))
+	}
+	return nil
 }
 
 // settingsSQL returns the statements that give database $2 what CREATE DATABASE
 // does not copy from $1: permissions, settings, connection limit and comment.
-// List settings are stored as valid SQL, except for their empty elements.
+// Values may come from a less privileged user, so every one is quoted. Lists are
+// quoted element by element, because Postgres stores them as a single text.
+// The comment of a snapshot is its date, so it is not copied.
 const settingsSQL = `
 	WITH d AS (
 		SELECT *, pg_get_userbyid(datdba) AS owner, shobj_description(oid, 'pg_database') AS comment
@@ -253,19 +260,23 @@ const settingsSQL = `
 		UNION ALL
 		SELECT 2, format('ALTER DATABASE %I CONNECTION LIMIT %s', $2::text, datconnlimit) FROM d WHERE datconnlimit >= 0
 		UNION ALL
-		SELECT 2, format('COMMENT ON DATABASE %I IS %L', $2::text, comment) FROM d WHERE comment IS NOT NULL
+		SELECT 2, format('COMMENT ON DATABASE %I IS %L', $2::text, comment) FROM d
+		WHERE comment IS NOT NULL AND strpos(datname, '__snap__') = 0
 		UNION ALL
 		SELECT 2, CASE setrole WHEN 0 THEN format('ALTER DATABASE %I', $2::text)
 				ELSE format('ALTER ROLE %I IN DATABASE %I', pg_get_userbyid(setrole), $2::text) END
 			|| format(' SET %I TO ', name)
 			|| CASE WHEN name IN ('search_path', 'temp_tablespaces', 'local_preload_libraries', 'session_preload_libraries')
-				THEN coalesce(nullif(regexp_replace(value, '(^|, )""(?=, |$)', '\1''''', 'g'), ''), '''''')
+				THEN coalesce((SELECT string_agg(quote_literal(CASE
+						WHEN e[1] LIKE '"%' THEN replace(substr(e[1], 2, length(e[1]) - 2), '""', '"')
+						WHEN name LIKE '%libraries' THEN trim(e[1])
+						ELSE lower(trim(e[1])) END), ', ' ORDER BY i)
+					FROM regexp_matches(value, '"(?:[^"]|"")*"|[^",\s][^,]*', 'g') WITH ORDINALITY AS list(e, i)), '''''')
 				ELSE quote_literal(value) END
 		FROM setting
 	) AS statements ORDER BY step`
 
-// copySettings gives dst the permissions and settings of src. It does nothing if
-// src does not exist.
+// copySettings gives dst the permissions and settings of src.
 func (s *Store) copySettings(ctx context.Context, src, dst string) error {
 	rows, err := s.conn.Query(ctx, settingsSQL, src, dst)
 	if err != nil {
@@ -276,7 +287,8 @@ func (s *Store) copySettings(ctx context.Context, src, dst string) error {
 		return err
 	}
 	for _, sql := range statements {
-		if _, err := s.conn.Exec(ctx, sql); err != nil {
+		// Unlike Exec, this protocol rejects more than one statement at a time.
+		if _, err := s.conn.PgConn().ExecParams(ctx, sql, nil, nil, nil, nil).Close(); err != nil {
 			return err
 		}
 	}
